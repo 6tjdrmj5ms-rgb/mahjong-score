@@ -1,0 +1,13 @@
+{
+  "hosting": {
+    "public": ".",
+    "ignore": [
+      "firebase.json",
+      ".firebaserc",
+      "database.rules.json",
+      "README.txt",
+      "**/.*",
+      "**/node_modules/**"
+    ]
+  }
+}
