@@ -176,7 +176,15 @@ function attachRoom(){
   if(!roomId){$("connection").textContent="共有部屋未作成";return;}
   roomRef=db.ref("rooms/"+roomId);
   roomRef.on("value",snap=>{
-    if(snap.exists()){data=snap.val();render();$("connection").textContent="接続中・最新データ";}
+    if(snap.exists()){
+      data=snap.val();
+      // Do not rebuild the form while the host is typing. Firebase echoes
+      // each saved value; rendering here would interrupt the next keystroke.
+      const active=document.activeElement;
+      const editing=active && active.dataset && ["score","chip"].includes(active.dataset.action);
+      if(!editing) render();
+      $("connection").textContent="接続中・最新データ";
+    }
     else {$("connection").textContent="部屋が見つかりません";}
   },err=>$("connection").textContent="読込エラー："+err.message);
   $("shareBtn").disabled=false;
@@ -226,6 +234,13 @@ document.addEventListener("change",e=>{
   const t=e.target,a=t.dataset.action;if(!isAdmin||!data||!a)return;
   if(a==="first"){data.rounds[+t.dataset.round].first=+t.value;render();saveSoon();}
 });
+// Refresh totals after leaving a score field, not while the user is typing.
+document.addEventListener("focusout",e=>{
+  const t=e.target;
+  if(t && t.dataset && ["score","chip"].includes(t.dataset.action)){
+    setTimeout(()=>render(),0);
+  }
+},true);
 document.addEventListener("click",e=>{
   const t=e.target.closest("[data-action]");
   if(t&&isAdmin&&data&&t.dataset.action==="active"){
