@@ -73,11 +73,11 @@ input,select{width:100%;min-width:0}.member{padding:8px 11px;border-radius:999px
 <section class="panel">
   <h2>幹事メニュー</h2>
   <div id="adminLoggedOut">
-    <div class="muted" style="margin-bottom:8px">メールアドレスとパスワードでログインできます。初めての方は幹事登録してください。</div>
-    <div class="fieldrow"><label for="email">メールアドレス</label><input id="email" type="email" autocomplete="username"></div>
-    <div class="fieldrow"><label for="password">パスワード</label><input id="password" type="password" autocomplete="current-password"></div>
+    <div class="muted" style="margin-bottom:8px">幹事名と個人専用パスワードでログインできます。初めての方は幹事登録してください。</div>
+    <div class="fieldrow"><label for="hostName">幹事名</label><input id="hostName" type="text" autocomplete="username" maxlength="40" placeholder="幹事名を入力"></div>
+    <div class="fieldrow"><label for="password">個人専用パスワード</label><input id="password" type="password" autocomplete="current-password"></div>
     <div class="row" style="margin-top:8px"><button id="loginBtn" class="primary">幹事ログイン</button><button id="registerBtn" class="soft">新規・幹事登録</button></div>
-    <div class="muted" style="margin-top:8px">登録したアカウントは、すぐに幹事として編集できます。</div>
+    <div class="muted" style="margin-top:8px">登録したアカウントは、すぐに幹事として編集できます。パスワードは6文字以上です。メールアドレスは不要ですが、忘れた場合の自動再設定はできません。安全な場所に控えてください。</div>
     <div id="loginError" class="muted" style="margin-top:8px"></div>
   </div>
   <div id="adminLoggedIn" class="hidden">
@@ -281,19 +281,33 @@ function setRoomInUrl(id){
   const u=new URL(location.href);u.searchParams.set("room",id);history.replaceState({}, "",u);
   attachRoom();
 }
+// Firebase Authentication still requires an email-shaped login ID internally.
+// Create a deterministic, non-mailbox ID from the host name so the user never
+// has to enter or own an email address. Names must therefore be unique.
+function hostLoginEmail(name){
+  const normalized=String(name||"").normalize("NFKC").trim().toLocaleLowerCase("ja-JP");
+  let hash=2166136261;
+  for(let i=0;i<normalized.length;i++){hash^=normalized.charCodeAt(i);hash=Math.imul(hash,16777619);}
+  return "host-"+(hash>>>0).toString(16)+"@mahjong-login.invalid";
+}
 $("loginBtn").onclick=async()=>{
   $("loginError").textContent="";
-  try{await auth.signInWithEmailAndPassword($("email").value.trim(),$("password").value);}
-  catch(e){$("loginError").textContent="ログインできません："+e.message;}
+  const name=$("hostName").value.trim(), password=$("password").value;
+  if(!name||!password){$("loginError").textContent="幹事名とパスワードを入力してください。";return;}
+  try{await auth.signInWithEmailAndPassword(hostLoginEmail(name),password);}
+  catch(e){$("loginError").textContent="ログインできません。幹事名・パスワードを確認してください。";}
 };
 $("registerBtn").onclick=async()=>{
   $("loginError").textContent="";
-  const email=$("email").value.trim(), password=$("password").value;
-  if(!email||!password){$("loginError").textContent="メールアドレスとパスワードを入力してください。";return;}
+  const name=$("hostName").value.trim(), password=$("password").value;
+  if(!name||!password){$("loginError").textContent="幹事名とパスワードを入力してください。";return;}
   if(password.length<6){$("loginError").textContent="パスワードは6文字以上にしてください。";return;}
-  if(!confirm("このアカウントを幹事として登録します。登録後はすべての共有部屋を編集できます。よろしいですか？"))return;
-  try{await auth.createUserWithEmailAndPassword(email,password);}
-  catch(e){$("loginError").textContent="登録できません："+e.message;}
+  if(!confirm("「"+name+"」を幹事として登録しますか？幹事名はログインIDになるため、他の幹事と重複しない名前にしてください。登録後はすべての共有部屋を編集できます。"))return;
+  try{await auth.createUserWithEmailAndPassword(hostLoginEmail(name),password);}
+  catch(e){
+    if(e.code==="auth/email-already-in-use")$("loginError").textContent="この幹事名は既に登録されています。別の幹事名を使うか、登録済みのパスワードでログインしてください。";
+    else $("loginError").textContent="登録できませんでした。入力内容を確認してください。";
+  }
 };
 $("logoutBtn").onclick=()=>auth.signOut();
 auth.onAuthStateChanged(user=>{
