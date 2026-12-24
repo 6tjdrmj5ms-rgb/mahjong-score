@@ -21,7 +21,7 @@ input,select{width:100%;min-width:0}.member{padding:8px 11px;border-radius:999px
 .good{color:#167343}.bad{color:#b3261e}.fieldrow{display:grid;grid-template-columns:minmax(90px,1fr) minmax(100px,130px);gap:10px;align-items:center;margin:8px 0}
 .round{padding:14px}.roundhead{display:flex;justify-content:space-between;align-items:center;margin-bottom:10px}
 .hr{border:0;border-top:1px solid #edf0f2;margin:12px 0}
-.notice{background:#fff7df;border:1px solid #f0dda2;padding:11px;border-radius:10px;font-size:.9rem}
+.profileMember{width:100%;text-align:left;margin:4px 0}.statgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.statbox{background:#f1f4f6;border-radius:12px;padding:12px}.statlabel{font-size:.8rem;color:#68717d}.statvalue{font-size:1.35rem;font-weight:800;font-variant-numeric:tabular-nums}.notice{background:#fff7df;border:1px solid #f0dda2;padding:11px;border-radius:10px;font-size:.9rem}
 .hidden{display:none!important}.status{font-size:.85rem}.pill{font-size:.78rem;border-radius:999px;padding:4px 8px;background:#eef1f4}
 @media(max-width:480px){body{padding:10px}.fieldrow{grid-template-columns:minmax(75px,1fr) minmax(100px,120px)}}
 </style>
@@ -53,10 +53,18 @@ input,select{width:100%;min-width:0}.member{padding:8px 11px;border-radius:999px
   </div>
 </section>
 
+<section class="panel" id="memberProfile" class="hidden" style="display:none">
+  <div class="row between"><h2 id="profileTitle">メンバー年間成績</h2><button id="closeProfile" class="soft">閉じる</button></div>
+  <div class="row" style="margin:8px 0"><label for="profileYear">対象年</label><select id="profileYear"></select></div>
+  <div id="profileContent"></div>
+</section>
+
 <section class="panel">
   <h2>チップ計算</h2>
-  <div class="muted">1枚＝5000点＝アプリ上の5点</div>
+  <div class="muted">1枚＝5000点＝アプリ上の5点。精算日ごとに記録します。</div>
   <div id="chips"></div>
+  <div class="row" style="margin-top:10px"><button id="addChipEntry" class="primary hidden">この内容でチップ精算を記録</button></div>
+  <div id="chipHistory" class="muted" style="margin-top:10px"></div>
   <hr class="hr">
   <h2>最終収支</h2>
   <div id="finalTotals"></div>
@@ -105,13 +113,19 @@ firebase.initializeApp(firebaseConfig);
 const auth = firebase.auth();
 const db = firebase.database();
 const $ = id => document.getElementById(id);
-const blankRound = () => ({scores:["","","","",""],active:[true,true,true,true,false],first:0});
+const today = () => new Date().toLocaleDateString("sv-SE");
+const blankRound = () => ({date:today(),scores:["","","","",""],active:[true,true,true,true,false],first:0});
 const initialData = () => ({
   names:["キム","ヤギ","エマ","平山","メンバー5"],
+  memberIds:Array.from({length:5},()=>newId()),
+  memberArchive:[],
   rounds:[blankRound()],
   chips:["","","","",""],
+  chipEntries:[],
   updatedAt:Date.now()
 });
+function newId(){return crypto.randomUUID?crypto.randomUUID():"m_"+Math.random().toString(36).slice(2)+Date.now().toString(36);}
+let currentProfileMember=null;
 let roomId = new URLSearchParams(location.search).get("room");
 let data = null, isAdmin = false, roomRef = null, saving = false, debounce = null;
 const nval = v => {const s=String(v??"").trim().replace(/[＋]/g,"+").replace(/[－−]/g,"-");return s===""?0:(Number(s)||0)};
@@ -130,7 +144,8 @@ function calc(){
     if(!perRound[i].complete||!r.active[j])return sum;
     return sum+(j===Number(r.first)?perRound[i].top:nval(r.scores[j]));
   },0));
-  const chip=(data.chips||[]).map(v=>nval(v)*5);
+  const legacyChip=(data.chips||[]).map(v=>nval(v));
+  const chip=(data.names||[]).map((_,j)=>(legacyChip[j]||0)*5+(data.chipEntries||[]).reduce((sum,e)=>sum+nval(e.values?.[j]),0)*5);
   const grand=mahjong.map((v,j)=>v+(chip[j]||0));
   return {perRound,mahjong,chip,grand};
 }
@@ -142,6 +157,10 @@ function render(){
     ? {action:focused.dataset.action,round:focused.dataset.round,member:focused.dataset.member,value:focused.value,start:focused.selectionStart,end:focused.selectionEnd}
     : null;
   const names=data.names||[], c=calc();
+  if(!Array.isArray(data.memberIds)||data.memberIds.length!==names.length){data.memberIds=names.map((_,i)=>data.memberIds?.[i]||newId());}
+  if(!Array.isArray(data.chipEntries))data.chipEntries=[];
+      if(!Array.isArray(data.memberArchive))data.memberArchive=[];
+  (data.rounds||[]).forEach(r=>{if(!Array.isArray(r.memberIds))r.memberIds=[...data.memberIds];});
   $("role").textContent=isAdmin?"幹事・編集可能":"閲覧モード";
   $("addRound").classList.toggle("hidden",!isAdmin);
   const order=names.map((name,j)=>({name,j})).sort((a,b)=>c.grand[b.j]-c.grand[a.j]);
@@ -149,6 +168,7 @@ function render(){
   $("rounds").innerHTML=(data.rounds||[]).map((r,i)=>{
     const active=(r.active||[]), activeCount=active.filter(Boolean).length, result=c.perRound[i];
     return `<article class="round"><div class="roundhead"><strong>第${i+1}回戦</strong><span class="pill">${result.complete?'計算完了':'入力中'}</span></div>
+    <div class="fieldrow"><label>対局日</label><input type="date" value="${esc(r.date||'')}" ${!isAdmin?'disabled':''} data-action="roundDate" data-round="${i}"></div>
     <div class="muted">参加者（${isAdmin?'名前を押して切替':'閲覧のみ'}）</div>
     <div class="row" style="margin:8px 0">${names.map((name,j)=>`<button class="member ${active[j]?'on':''}" ${!isAdmin?'disabled':''} data-action="active" data-round="${i}" data-member="${j}">${esc(name)}</button>`).join("")}</div>
     ${names.map((name,j)=>active[j]?`<div class="fieldrow"><strong>${esc(name)}</strong>${Number(r.first)===j?'<span class="pill">1位・自動計算</span>':`<input ${!isAdmin?'disabled':''} inputmode="text" placeholder="点数（例：-20）" value="${esc(r.scores?.[j]??'')}" data-action="score" data-round="${i}" data-member="${j}">`}</div>`:'').join("")}
@@ -156,8 +176,11 @@ function render(){
     <hr class="hr"><div class="row between"><span class="muted">1位の自動計算</span><strong class="score">${result.complete?(result.top>0?'+':'')+result.top+'点':'未確定'}</strong></div>
     </article>`;
   }).join("");
-  $("chips").innerHTML=names.map((name,j)=>`<div class="fieldrow"><strong>${esc(name)}</strong><input ${!isAdmin?'disabled':''} placeholder="チップ枚数（＋/−）" value="${esc(data.chips?.[j]??'')}" data-action="chip" data-member="${j}"><span class="muted">${c.chip[j]}点</span></div>`).join("");
-  $("finalTotals").innerHTML=names.map((name,j)=>`<div class="rank"><strong class="grow">${esc(name)}</strong><span class="muted">麻雀 ${c.mahjong[j]} / チップ ${c.chip[j]}</span><strong class="score ${c.grand[j]>=0?'good':'bad'}">${c.grand[j]>0?'+':''}${c.grand[j]}点</strong></div>`).join("");
+  const draft=data.chipDraft||{date:today(),values:["","","","",""]};
+  $("chips").innerHTML=`<div class="fieldrow"><label>精算日</label><input type="date" ${!isAdmin?'disabled':''} value="${esc(draft.date||today())}" data-action="chipDate"></div>`+names.map((name,j)=>`<div class="fieldrow"><strong>${esc(name)}</strong><input ${!isAdmin?'disabled':''} inputmode="decimal" placeholder="今回のチップ枚数（＋/−）" value="${esc(draft.values?.[j]??'')}" data-action="chipDraft" data-member="${j}"><span class="muted">累計 ${c.chip[j]}点</span></div>`).join("");
+  $("addChipEntry").classList.toggle("hidden",!isAdmin);
+  $("chipHistory").innerHTML=(data.chipEntries||[]).slice().reverse().map(e=>`<div class="rank"><span class="grow">${esc(e.date||'日付未設定')}</span><span>${(e.values||[]).map((v,j)=>nval(v)?`${esc(names[j])} ${nval(v)>0?'+':''}${nval(v)}枚`:'').filter(Boolean).join(' / ')||'記録なし'}</span></div>`).join("");
+  $("finalTotals").innerHTML=names.map((name,j)=>`<div class="rank"><button class="member profileMember" data-action="profile" data-member="${j}">${esc(name)} の年間成績を見る</button><strong class="grow">${esc(name)}</strong><span class="muted">麻雀 ${c.mahjong[j]} / チップ ${c.chip[j]}</span><strong class="score ${c.grand[j]>=0?'good':'bad'}">${c.grand[j]>0?'+':''}${c.grand[j]}点</strong></div>`).join("");
   $("roomInfo").textContent=roomId?`共有部屋ID：${roomId}`:"共有部屋はまだ作成されていません。幹事ログイン後に作成してください。";
   if(focusState){
     const selector=`[data-action="${focusState.action}"][data-member="${focusState.member}"]${focusState.action==="score"?`[data-round="${focusState.round}"]`:""}`;
@@ -165,6 +188,32 @@ function render(){
     if(next){next.value=focusState.value;next.focus();try{next.setSelectionRange(focusState.start,focusState.end);}catch(_){}}
   }
 }
+function showProfile(member){
+  if(!data)return;
+  currentProfileMember=member;
+  const year=Number($("profileYear").value)||new Date().getFullYear();
+  const name=data.names[member]||`メンバー${member+1}`;
+  const memberId=data.memberIds?.[member];
+  const rounds=(data.rounds||[]).filter(r=>String(r.date||'').startsWith(String(year))&&r.active?.[member]&&(!r.memberIds||r.memberIds[member]===memberId));
+  let wins=0,losses=0,draws=0,mahjong=0,completed=0;const days=new Set();
+  const months=Array.from({length:12},()=>({mahjong:0,chip:0,rounds:0,days:new Set()}));
+  rounds.forEach(r=>{const mi=Number(String(r.date||'').slice(5,7))-1;if(mi>=0&&mi<12){days.add(r.date);months[mi].days.add(r.date);}const active=(r.active||[]).map((v,i)=>v?i:-1).filter(i=>i>=0);if(active.length!==4)return;const others=active.filter(i=>i!==Number(r.first));if(!others.every(i=>String(r.scores?.[i]??'').trim()!==''))return;const sum=others.reduce((a,i)=>a+nval(r.scores?.[i]),0);const score=member===Number(r.first)?-sum:nval(r.scores?.[member]);mahjong+=score;completed++;if(mi>=0&&mi<12){months[mi].mahjong+=score;months[mi].rounds++;}if(score>0)wins++;else if(score<0)losses++;else draws++;});
+  const chipEntries=(data.chipEntries||[]).filter(e=>String(e.date||'').startsWith(String(year))&&(!e.memberIds||e.memberIds[member]===memberId));
+  const chip=chipEntries.reduce((a,e)=>a+nval(e.values?.[member])*5,0);
+  chipEntries.forEach(e=>{const mi=Number(String(e.date||'').slice(5,7))-1;if(mi>=0&&mi<12)months[mi].chip+=nval(e.values?.[member])*5;});
+  const total=mahjong+chip, rate=completed?wins/completed*100:0;
+  const fmt=v=>(v>0?'+':'')+Math.round(v)+'点';
+  const monthRows=months.map((m,i)=>`<tr><td>${i+1}月</td><td>${m.rounds}</td><td>${m.days.size}日</td><td>${fmt(m.mahjong)}</td><td>${fmt(m.chip)}</td><td><strong>${fmt(m.mahjong+m.chip)}</strong></td></tr>`).join('');
+  $("profileTitle").textContent=name+" の年間成績";
+  $("profileContent").innerHTML=`<div class="statbox" style="margin-bottom:8px"><div class="statlabel">年間収支（対局＋チップ）</div><div class="statvalue ${total>=0?'good':'bad'}">${fmt(total)}</div><div class="muted">対局 ${fmt(mahjong)} ／ チップ ${fmt(chip)}</div></div><div class="statgrid"><div class="statbox"><div class="statlabel">参加日数</div><div class="statvalue">${days.size}日</div></div><div class="statbox"><div class="statlabel">勝敗・勝率</div><div class="statvalue">${wins}勝 ${losses}敗 ${draws}分</div><div class="muted">勝率 ${rate.toFixed(1)}%（${wins}/${completed}半荘）</div></div><div class="statbox"><div class="statlabel">半荘平均収支</div><div class="statvalue">${fmt(completed?total/completed:0)}</div></div><div class="statbox"><div class="statlabel">1日平均収支</div><div class="statvalue">${fmt(days.size?total/days.size:0)}</div></div></div><hr class="hr"><h3>月別収支</h3><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem"><thead><tr><th>月</th><th>半荘</th><th>日数</th><th>対局</th><th>チップ</th><th>合計</th></tr></thead><tbody>${monthRows}</tbody></table></div><hr class="hr"><div class="muted">日付未設定の過去の対局・チップは、この年の集計には含まれません。半荘の勝敗は対局収支のみで判定し、チップ収支は勝率に含めません。</div>`;
+  $("memberProfile").style.display="block";
+  $("memberProfile").scrollIntoView({behavior:'smooth',block:'start'});
+}
+function refreshProfileYears(){const current=new Date().getFullYear();$("profileYear").innerHTML=Array.from({length:8},(_,i)=>current-i).map(y=>`<option value="${y}">${y}年</option>`).join("");}
+refreshProfileYears();
+$("profileYear").onchange=()=>{if(currentProfileMember!==null)showProfile(currentProfileMember);};
+$("closeProfile").onclick=()=>{$("memberProfile").style.display="none";};
+
 function saveSoon(){
   if(!isAdmin||!roomRef||!data)return;
   clearTimeout(debounce);
@@ -178,10 +227,15 @@ function attachRoom(){
   roomRef.on("value",snap=>{
     if(snap.exists()){
       data=snap.val();
+      if(!Array.isArray(data.memberIds)){data.memberIds=(data.names||[]).map(()=>newId());if(isAdmin)saveSoon();}
+      if(!Array.isArray(data.chipEntries))data.chipEntries=[];
+      if(!Array.isArray(data.memberArchive))data.memberArchive=[];
+      if(!Array.isArray(data.memberIds))data.memberIds=(data.names||[]).map(()=>newId());
+      (data.rounds||[]).forEach(r=>{if(!Array.isArray(r.memberIds))r.memberIds=[...data.memberIds];});
       // Do not rebuild the form while the host is typing. Firebase echoes
       // each saved value; rendering here would interrupt the next keystroke.
       const active=document.activeElement;
-      const editing=active && active.dataset && ["score","chip"].includes(active.dataset.action);
+      const editing=active && active.dataset && ["score","chip","chipDraft"].includes(active.dataset.action);
       if(!editing) render();
       $("connection").textContent="接続中・最新データ";
     }
@@ -223,16 +277,18 @@ $("createRoomBtn").onclick=async()=>{
   try{await ref.set(initialData());setRoomInUrl(id);$("roomInfo").textContent="新しい共有部屋を作成しました。URLをLINEで共有してください。";render();}
   catch(e){alert("部屋を作成できません："+e.message);}
 };
-$("addRound").onclick=()=>{if(!isAdmin||!data)return;data.rounds.push(blankRound());render();saveSoon();};
-$("editNamesBtn").onclick=()=>{$("nameEditor").classList.toggle("hidden");$("nameEditor").innerHTML=(data?.names||[]).map((n,j)=>`<div class="fieldrow"><label>メンバー${j+1}</label><input value="${esc(n)}" data-action="name" data-member="${j}"></div>`).join("")+'<button id="saveNames" class="primary">名前を保存</button>';};
+$("addRound").onclick=()=>{if(!isAdmin||!data)return;const r=blankRound();r.memberIds=[...(data.memberIds||[])];data.rounds.push(r);render();saveSoon();};
+$("editNamesBtn").onclick=()=>{$("nameEditor").classList.toggle("hidden");$("nameEditor").innerHTML=(data?.names||[]).map((n,j)=>`<div class="fieldrow"><label>メンバー${j+1}</label><input value="${esc(n)}" data-action="name" data-member="${j}"></div><button class="soft" data-action="replaceMember" data-member="${j}">別の人に交代（新ID）</button>`).join("")+'<button id="saveNames" class="primary">名前を保存</button>';};
 document.addEventListener("input",e=>{
   const t=e.target,a=t.dataset.action;if(!isAdmin||!data||!a)return;
   if(a==="score"){const i=+t.dataset.round,j=+t.dataset.member;data.rounds[i].scores[j]=t.value;saveSoon();}
-  if(a==="chip"){data.chips[+t.dataset.member]=t.value;saveSoon();}
+  if(a==="chipDraft"){data.chipDraft=data.chipDraft||{date:today(),values:["","","","",""]};data.chipDraft.values[+t.dataset.member]=t.value;}
 });
 document.addEventListener("change",e=>{
   const t=e.target,a=t.dataset.action;if(!isAdmin||!data||!a)return;
   if(a==="first"){data.rounds[+t.dataset.round].first=+t.value;render();saveSoon();}
+  if(a==="roundDate"){data.rounds[+t.dataset.round].date=t.value;saveSoon();}
+  if(a==="chipDate"){data.chipDraft=data.chipDraft||{date:today(),values:["","","","",""]};data.chipDraft.date=t.value;saveSoon();}
 });
 // Refresh totals after leaving a score field, not while the user is typing.
 document.addEventListener("focusout",e=>{
@@ -243,6 +299,8 @@ document.addEventListener("focusout",e=>{
 },true);
 document.addEventListener("click",e=>{
   const t=e.target.closest("[data-action]");
+  if(t&&data&&t.dataset.action==="profile"){showProfile(+t.dataset.member);return;}
+  if(t&&isAdmin&&data&&t.dataset.action==="replaceMember"){const j=+t.dataset.member;if(confirm("別の人に交代しますか？これまでの記録は旧メンバーIDの履歴として残り、新しいメンバーは新IDで集計します。")){data.memberArchive=data.memberArchive||[];data.memberArchive.push({id:data.memberIds[j],name:data.names[j]});data.memberIds[j]=newId();data.names[j]=`新メンバー${j+1}`;render();saveSoon();$("nameEditor").classList.add("hidden");}return;}
   if(t&&isAdmin&&data&&t.dataset.action==="active"){
     const i=+t.dataset.round,j=+t.dataset.member,r=data.rounds[i];r.active[j]=!r.active[j];
     const act=r.active.map((v,k)=>v?k:-1).filter(k=>k>=0);if(!act.includes(+r.first))r.first=act[0]??0;
@@ -253,6 +311,7 @@ document.addEventListener("click",e=>{
     $("nameEditor").classList.add("hidden");render();saveSoon();
   }
 });
+$("addChipEntry").onclick=()=>{if(!isAdmin||!data)return;const d=data.chipDraft||{date:today(),values:["","","","",""]};if(!d.date){alert("チップ精算日を入力してください。");return;}if(!(d.values||[]).some(v=>String(v).trim()!=="")){alert("チップ枚数を入力してください。");return;}data.chipEntries=data.chipEntries||[];data.chipEntries.push({date:d.date,values:(d.values||[]).map(v=>String(v??'')),memberIds:[...(data.memberIds||[])]});data.chipDraft={date:today(),values:["","","","",""]};render();saveSoon();};
 $("shareBtn").onclick=async()=>{
   if(!roomId){alert("先に幹事ログインして共有部屋を作成してください。");return;}
   const url=location.origin+location.pathname+"?room="+encodeURIComponent(roomId);
