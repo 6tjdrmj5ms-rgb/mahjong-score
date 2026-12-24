@@ -122,9 +122,23 @@ const initialData = () => ({
   rounds:[blankRound()],
   chips:["","","","",""],
   chipEntries:[],
+  createdAt:Date.now(),
   updatedAt:Date.now()
 });
 function newId(){return crypto.randomUUID?crypto.randomUUID():"m_"+Math.random().toString(36).slice(2)+Date.now().toString(36);}
+function nameKey(name){return encodeURIComponent(String(name||"").trim().toLocaleLowerCase("ja"));}
+async function syncMemberNamesFor(target){
+  const updates={};(target.names||[]).forEach((name,i)=>{const id=target.memberIds?.[i];if(id&&String(name||"").trim())updates["memberNameMap/"+nameKey(name)]=id;});
+  if(Object.keys(updates).length)await db.ref().update(updates);
+}
+async function syncMemberNames(){
+  if(!isAdmin||!data)return;
+  const updates={};
+  (data.names||[]).forEach((name,i)=>{const id=data.memberIds?.[i];if(id&&String(name||"").trim())updates["memberNameMap/"+nameKey(name)]=id;});
+  if(Object.keys(updates).length)await db.ref().update(updates);
+  if(roomId)await db.ref("roomIndex/"+roomId).set({createdAt:data.createdAt||Date.now(),updatedAt:Date.now()});
+}
+
 let currentProfileMember=null;
 let roomId = new URLSearchParams(location.search).get("room");
 let data = null, isAdmin = false, roomRef = null, saving = false, debounce = null;
@@ -188,24 +202,42 @@ function render(){
     if(next){next.value=focusState.value;next.focus();try{next.setSelectionRange(focusState.start,focusState.end);}catch(_){}}
   }
 }
-function showProfile(member){
+async function showProfile(member){
   if(!data)return;
   currentProfileMember=member;
   const year=Number($("profileYear").value)||new Date().getFullYear();
   const name=data.names[member]||`メンバー${member+1}`;
   const memberId=data.memberIds?.[member];
-  const rounds=(data.rounds||[]).filter(r=>String(r.date||'').startsWith(String(year))&&r.active?.[member]&&(!r.memberIds||r.memberIds[member]===memberId));
-  let wins=0,losses=0,draws=0,mahjong=0,completed=0;const days=new Set();
+  $("profileTitle").textContent=name+" の年間成績";
+  $("profileContent").innerHTML="<div class=\"muted\">全共有部屋の成績を集計しています…</div>";
+  const indexSnap=await db.ref("roomIndex").once("value").catch(()=>null);
+  const roomIds=Object.keys(indexSnap?.val()||{});
+  if(roomId&&!roomIds.includes(roomId))roomIds.push(roomId);
+  const roomSnaps=await Promise.all(roomIds.map(id=>db.ref("rooms/"+id).once("value").catch(()=>null)));
+  let wins=0,losses=0,draws=0,mahjong=0,completed=0,chip=0;const days=new Set();
   const months=Array.from({length:12},()=>({mahjong:0,chip:0,rounds:0,days:new Set()}));
-  rounds.forEach(r=>{const mi=Number(String(r.date||'').slice(5,7))-1;if(mi>=0&&mi<12){days.add(r.date);months[mi].days.add(r.date);}const active=(r.active||[]).map((v,i)=>v?i:-1).filter(i=>i>=0);if(active.length!==4)return;const others=active.filter(i=>i!==Number(r.first));if(!others.every(i=>String(r.scores?.[i]??'').trim()!==''))return;const sum=others.reduce((a,i)=>a+nval(r.scores?.[i]),0);const score=member===Number(r.first)?-sum:nval(r.scores?.[member]);mahjong+=score;completed++;if(mi>=0&&mi<12){months[mi].mahjong+=score;months[mi].rounds++;}if(score>0)wins++;else if(score<0)losses++;else draws++;});
-  const chipEntries=(data.chipEntries||[]).filter(e=>String(e.date||'').startsWith(String(year))&&(!e.memberIds||e.memberIds[member]===memberId));
-  const chip=chipEntries.reduce((a,e)=>a+nval(e.values?.[member])*5,0);
-  chipEntries.forEach(e=>{const mi=Number(String(e.date||'').slice(5,7))-1;if(mi>=0&&mi<12)months[mi].chip+=nval(e.values?.[member])*5;});
-  const total=mahjong+chip, rate=completed?wins/completed*100:0;
+  roomSnaps.forEach(snap=>{
+    const room=snap?.val();if(!room)return;
+    const roomMemberIds=room.memberIds||[];
+    (room.rounds||[]).forEach(r=>{
+      const ids=r.memberIds||roomMemberIds;
+      const slot=ids.findIndex(id=>id===memberId);if(slot<0||!r.active?.[slot]||!String(r.date||"").startsWith(String(year)))return;
+      const mi=Number(String(r.date||"").slice(5,7))-1;days.add(r.date);if(mi>=0&&mi<12)months[mi].days.add(r.date);
+      const active=(r.active||[]).map((v,i)=>v?i:-1).filter(i=>i>=0);if(active.length!==4)return;
+      const others=active.filter(i=>i!==Number(r.first));if(!others.every(i=>String(r.scores?.[i]??"").trim()!==""))return;
+      const sum=others.reduce((a,i)=>a+nval(r.scores?.[i]),0);const score=slot===Number(r.first)?-sum:nval(r.scores?.[slot]);
+      mahjong+=score;completed++;if(mi>=0&&mi<12){months[mi].mahjong+=score;months[mi].rounds++;}if(score>0)wins++;else if(score<0)losses++;else draws++;
+    });
+    (room.chipEntries||[]).forEach(e=>{
+      if(!String(e.date||"").startsWith(String(year)))return;
+      const ids=e.memberIds||roomMemberIds;const slot=ids.findIndex(id=>id===memberId);if(slot<0)return;
+      const amount=nval(e.values?.[slot])*5;chip+=amount;const mi=Number(String(e.date||"").slice(5,7))-1;if(mi>=0&&mi<12)months[mi].chip+=amount;
+    });
+  });
+  const total=mahjong+chip,rate=completed?wins/completed*100:0;
   const fmt=v=>(v>0?'+':'')+Math.round(v)+'点';
   const monthRows=months.map((m,i)=>`<tr><td>${i+1}月</td><td>${m.rounds}</td><td>${m.days.size}日</td><td>${fmt(m.mahjong)}</td><td>${fmt(m.chip)}</td><td><strong>${fmt(m.mahjong+m.chip)}</strong></td></tr>`).join('');
-  $("profileTitle").textContent=name+" の年間成績";
-  $("profileContent").innerHTML=`<div class="statbox" style="margin-bottom:8px"><div class="statlabel">年間収支（対局＋チップ）</div><div class="statvalue ${total>=0?'good':'bad'}">${fmt(total)}</div><div class="muted">対局 ${fmt(mahjong)} ／ チップ ${fmt(chip)}</div></div><div class="statgrid"><div class="statbox"><div class="statlabel">参加日数</div><div class="statvalue">${days.size}日</div></div><div class="statbox"><div class="statlabel">勝敗・勝率</div><div class="statvalue">${wins}勝 ${losses}敗 ${draws}分</div><div class="muted">勝率 ${rate.toFixed(1)}%（${wins}/${completed}半荘）</div></div><div class="statbox"><div class="statlabel">半荘平均収支</div><div class="statvalue">${fmt(completed?total/completed:0)}</div></div><div class="statbox"><div class="statlabel">1日平均収支</div><div class="statvalue">${fmt(days.size?total/days.size:0)}</div></div></div><hr class="hr"><h3>月別収支</h3><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem"><thead><tr><th>月</th><th>半荘</th><th>日数</th><th>対局</th><th>チップ</th><th>合計</th></tr></thead><tbody>${monthRows}</tbody></table></div><hr class="hr"><div class="muted">日付未設定の過去の対局・チップは、この年の集計には含まれません。半荘の勝敗は対局収支のみで判定し、チップ収支は勝率に含めません。</div>`;
+  $("profileContent").innerHTML=`<div class="statbox" style="margin-bottom:8px"><div class="statlabel">年間収支（全共有部屋・対局＋チップ）</div><div class="statvalue ${total>=0?'good':'bad'}">${fmt(total)}</div><div class="muted">対局 ${fmt(mahjong)} ／ チップ ${fmt(chip)}</div></div><div class="statgrid"><div class="statbox"><div class="statlabel">参加日数</div><div class="statvalue">${days.size}日</div></div><div class="statbox"><div class="statlabel">勝敗・勝率</div><div class="statvalue">${wins}勝 ${losses}敗 ${draws}分</div><div class="muted">勝率 ${rate.toFixed(1)}%（${wins}/${completed}半荘）</div></div><div class="statbox"><div class="statlabel">半荘平均収支</div><div class="statvalue">${fmt(completed?total/completed:0)}</div></div><div class="statbox"><div class="statlabel">1日平均収支</div><div class="statvalue">${fmt(days.size?total/days.size:0)}</div></div></div><hr class="hr"><h3>月別収支</h3><div style="overflow-x:auto"><table style="width:100%;border-collapse:collapse;font-size:.82rem"><thead><tr><th>月</th><th>半荘</th><th>日数</th><th>対局</th><th>チップ</th><th>合計</th></tr></thead><tbody>${monthRows}</tbody></table></div><hr class="hr"><div class="muted">全共有部屋の記録をメンバーIDで集計します。日付未設定の記録は年別集計に含まれません。勝敗は対局収支のみで判定します。</div>`;
   $("memberProfile").style.display="block";
   $("memberProfile").scrollIntoView({behavior:'smooth',block:'start'});
 }
@@ -232,6 +264,7 @@ function attachRoom(){
       if(!Array.isArray(data.memberArchive))data.memberArchive=[];
       if(!Array.isArray(data.memberIds))data.memberIds=(data.names||[]).map(()=>newId());
       (data.rounds||[]).forEach(r=>{if(!Array.isArray(r.memberIds))r.memberIds=[...data.memberIds];});
+      if(isAdmin){syncMemberNames().catch(e=>console.warn("member index sync",e));}
       // Do not rebuild the form while the host is typing. Firebase echoes
       // each saved value; rendering here would interrupt the next keystroke.
       const active=document.activeElement;
@@ -274,7 +307,15 @@ $("createRoomBtn").onclick=async()=>{
   if(!isAdmin)return;
   const id=(crypto.randomUUID?crypto.randomUUID().replace(/-/g,""):Math.random().toString(36).slice(2)+Date.now().toString(36));
   const ref=db.ref("rooms/"+id);
-  try{await ref.set(initialData());setRoomInUrl(id);$("roomInfo").textContent="新しい共有部屋を作成しました。URLをLINEで共有してください。";render();}
+  try{
+    const fresh=initialData();
+    if(data?.names?.length===5)fresh.names=[...data.names];
+    const mapSnap=await db.ref("memberNameMap").once("value");const map=mapSnap.val()||{};
+    fresh.memberIds=fresh.names.map(n=>map[nameKey(n)]||newId());fresh.createdAt=Date.now();
+    await ref.set(fresh);await db.ref("roomIndex/"+id).set({createdAt:fresh.createdAt,updatedAt:Date.now()});
+    await syncMemberNamesFor(fresh);
+    setRoomInUrl(id);$("roomInfo").textContent="新しい共有部屋を作成しました。同じ名前のメンバーは過去の成績を引き継ぎます。";render();
+  }
   catch(e){alert("部屋を作成できません："+e.message);}
 };
 $("addRound").onclick=()=>{if(!isAdmin||!data)return;const r=blankRound();r.memberIds=[...(data.memberIds||[])];data.rounds.push(r);render();saveSoon();};
@@ -308,7 +349,7 @@ document.addEventListener("click",e=>{
   }
   if(e.target.id==="saveNames"&&isAdmin){
     document.querySelectorAll('[data-action="name"]').forEach(el=>{data.names[+el.dataset.member]=el.value.trim()||`メンバー${+el.dataset.member+1}`;});
-    $("nameEditor").classList.add("hidden");render();saveSoon();
+    $("nameEditor").classList.add("hidden");render();saveSoon();syncMemberNames().catch(e=>alert("メンバー情報の同期に失敗しました："+e.message));
   }
 });
 $("addChipEntry").onclick=()=>{if(!isAdmin||!data)return;const d=data.chipDraft||{date:today(),values:["","","","",""]};if(!d.date){alert("チップ精算日を入力してください。");return;}if(!(d.values||[]).some(v=>String(v).trim()!=="")){alert("チップ枚数を入力してください。");return;}data.chipEntries=data.chipEntries||[];data.chipEntries.push({date:d.date,values:(d.values||[]).map(v=>String(v??'')),memberIds:[...(data.memberIds||[])]});data.chipDraft={date:today(),values:["","","","",""]};render();saveSoon();};
